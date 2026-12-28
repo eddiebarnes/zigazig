@@ -27,6 +27,8 @@ class MainActivity : Activity() {
     private var tab = 0
     private var clip: File? = null
     private var moving = false
+    private var remoteClip: Pair<String, Boolean>? = null  // full path, is a folder
+    private var remoteMoving = false
     private val ftp = FTPClient()
     private val io = Executors.newSingleThreadExecutor()  // all FTP and file work
     private var remoteDir = "/"
@@ -47,7 +49,8 @@ class MainActivity : Activity() {
         title = TextView(this).apply { textSize = 16f; setPadding(32, 24, 32, 24); setTextIsSelectable(true) }
         actions = LinearLayout(this)
         list = ListView(this)
-        listOf(tabs, title, actions).forEach { page.addView(it) }
+        page.addView(ChainHeader(this), LinearLayout.LayoutParams(-1, (72 * resources.displayMetrics.density).toInt()))
+        listOf(tabs, title, HorizontalScrollView(this).apply { addView(actions) }).forEach { page.addView(it) }
         page.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(page)
         askAccess()
@@ -73,7 +76,7 @@ class MainActivity : Activity() {
     private fun button(text: String, click: () -> Unit) =
         Button(this).apply { this.text = text; isAllCaps = false; setOnClickListener { click() } }
     private fun action(text: String, click: () -> Unit) =
-        actions.addView(button(text, click), LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(button(text, click))
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     private fun rows(names: List<String>, open: (Int) -> Unit, hold: ((Int) -> Unit)? = null) {
@@ -132,6 +135,7 @@ class MainActivity : Activity() {
     private fun paste(src: File) {
         val target = dir
         if ((target.path + "/").startsWith(src.path + "/")) return toast("Can't paste a folder into itself")
+        if (moving && src.parentFile == target) { clip = null; return render() }
         val to = File(target, unique(src.name) { File(target, it).exists() })
         val move = moving
         clip = null
@@ -157,14 +161,80 @@ class MainActivity : Activity() {
         if (!connected) { title.text = "Connect to an FTP server"; action("Connect") { connectDialog() }; return }
         title.text = "Remote: $remoteDir\nDownloads go to ${dir.path}"
         action("Up") { work("Loading") { ftp.changeToParentDirectory(); refresh() } }
+        action("New folder") { ask("Folder name") { check(ftp.makeDirectory(join(remoteDir, it))) { "Couldn't create" }; refresh() } }
+        remoteClip?.let { action("Paste") { remotePaste(it.first, it.second) } }
         action("Refresh") { work("Loading") { refresh() } }
-        action("Disconnect") { connected = false; io.execute { runCatching { ftp.disconnect() } }; render() }
+        action("Disconnect") { connected = false; remoteClip = null; io.execute { runCatching { ftp.disconnect() } }; render() }
         val files = remote
         rows(files.map { (if (it.isDirectory) "📁  " else "📄  ") + it.name }, { n ->
             val f = files[n]
             if (f.isDirectory) work("Loading") { check(ftp.changeWorkingDirectory(f.name)); refresh() }
             else download(f.name)
-        })
+        }, { remoteMenu(files[it]) })
+    }
+
+    private fun join(folder: String, name: String) = folder.trimEnd('/') + "/" + name
+
+    private fun remoteMenu(f: FTPFile) {
+        val path = join(remoteDir, f.name)
+        val items = mutableListOf("Copy", "Move", "Rename", "Delete")
+        if (!f.isDirectory) items += "Download"
+        AlertDialog.Builder(this).setTitle(f.name).setItems(items.toTypedArray()) { _, n ->
+            when (items[n]) {
+                "Copy", "Move" -> { remoteClip = path to f.isDirectory; remoteMoving = items[n] == "Move"; render() }
+                "Rename" -> ask("New name", f.name) { name ->
+                    check(ftp.listFiles().none { it.name == name }) { "Name already in use" }
+                    check(ftp.rename(path, join(remoteDir, name))) { "Couldn't rename" }
+                    refresh()
+                }
+                "Delete" -> AlertDialog.Builder(this).setMessage("Permanently delete ${f.name} from the remote device?")
+                    .setPositiveButton("Delete") { _, _ -> remoteWork("Deleting") { remoteDelete(path, f.isDirectory) } }
+                    .setNegativeButton("Cancel", null).show()
+                else -> download(f.name)
+            }
+        }.show()
+    }
+
+    /** Refreshes the listing even if the job fails partway. */
+    private fun remoteWork(msg: String, job: () -> Unit) =
+        work(msg) { try { job() } finally { runCatching { refresh() } } }
+
+    private fun children(path: String): List<FTPFile> {
+        val found = ftp.listFiles(path)
+        check(ftp.replyCode in 200..299) { "Couldn't read folder" }
+        return found.filter { it.name != "." && it.name != ".." && '/' !in it.name }
+    }
+
+    private fun remoteDelete(path: String, folder: Boolean) {
+        if (folder) children(path).forEach { remoteDelete(join(path, it.name), it.isDirectory) }
+        check(if (folder) ftp.removeDirectory(path) else ftp.deleteFile(path)) { "Couldn't delete $path" }
+    }
+
+    // FTP has no copy command, so copies pass through a temporary file on this phone.
+    private fun remoteCopy(from: String, to: String, folder: Boolean) {
+        if (folder) {
+            check(ftp.makeDirectory(to)) { "Couldn't create $to" }
+            children(from).forEach { remoteCopy(join(from, it.name), join(to, it.name), it.isDirectory) }
+        } else {
+            val temp = File.createTempFile("copy", null, cacheDir)
+            try {
+                check(temp.outputStream().use { ftp.retrieveFile(from, it) }) { "Couldn't read $from" }
+                check(temp.inputStream().use { ftp.storeFile(to, it) }) { "Couldn't write $to" }
+            } finally { temp.delete() }
+        }
+    }
+
+    private fun remotePaste(from: String, folder: Boolean) {
+        val target = remoteDir
+        val move = remoteMoving
+        if (folder && (target + "/").startsWith("$from/")) return toast("Can't paste a folder into itself")
+        if (move && from.substringBeforeLast('/').ifEmpty { "/" } == target) { remoteClip = null; return render() }
+        remoteClip = null
+        remoteWork(if (move) "Moving" else "Copying") {
+            val taken = children(target).map { it.name }.toSet()
+            val to = join(target, unique(from.substringAfterLast('/')) { it in taken })
+            if (move) check(ftp.rename(from, to)) { "Couldn't move" } else remoteCopy(from, to, folder)
+        }
     }
 
     private fun refresh() {
@@ -197,6 +267,7 @@ class MainActivity : Activity() {
                 ftp.enterLocalPassiveMode()
                 ftp.setFileType(FTP.BINARY_FILE_TYPE)
                 refresh()
+                remoteClip = null
                 connected = true
             }
         }.show()
@@ -265,4 +336,36 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() { io.execute { runCatching { ftp.disconnect() } }; io.shutdown(); super.onDestroy() }
+}
+
+/** Interlocking blue and gold S's with the app name in the middle. */
+class ChainHeader(context: android.content.Context) : View(context) {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val h = height.toFloat()
+        val mid = width / 2f
+        c.drawColor(0xFF071128.toInt())
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        paint.textSize = h * 0.8f
+        var x = 0f
+        var n = 0
+        while (x < width + h) {
+            paint.color = if (n++ % 2 == 0) 0xFFF2B824.toInt() else 0xFF3D8BFF.toInt()
+            c.save()
+            c.rotate(60f, x, h / 2)  // tilted so neighbors hook into each other
+            c.drawText("S", x, h / 2 + h * 0.29f, paint)
+            c.restore()
+            x += h * 0.55f
+        }
+        val half = h * 1.1f
+        paint.color = 0xFF0B1B3A.toInt()
+        c.drawRect(mid - half, 0f, mid + half, h, paint)
+        paint.color = 0xFFF2B824.toInt()
+        c.drawRect(mid - half, 0f, mid - half + 4, h, paint)
+        c.drawRect(mid + half - 4, 0f, mid + half, h, paint)
+        paint.textSize = h * 0.5f
+        c.drawText("Shair", mid, h / 2 + h * 0.17f, paint)
+    }
 }
