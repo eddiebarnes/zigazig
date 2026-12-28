@@ -53,7 +53,20 @@ class MainActivity : Activity() {
         listOf(tabs, title, HorizontalScrollView(this).apply { addView(actions) }).forEach { page.addView(it) }
         page.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         page.background = chainPattern(resources.displayMetrics.density)
-        setContentView(page)
+        val outer = column().apply { fitsSystemWindows = true; background = page.background }
+        page.background = null
+        page.fitsSystemWindows = false
+        val logText = TextView(this).apply { textSize = 12f; typeface = android.graphics.Typeface.MONOSPACE; setPadding(24, 12, 24, 12) }
+        val logBox = ScrollView(this).apply { setBackgroundColor(0xE6071128.toInt()); addView(logText) }
+        outer.addView(page, LinearLayout.LayoutParams(-1, 0, 3f))
+        outer.addView(View(this).apply { setBackgroundColor(0xFFF2B824.toInt()) }, LinearLayout.LayoutParams(-1, 4))
+        outer.addView(logBox, LinearLayout.LayoutParams(-1, 0, 1f))  // bottom quarter
+        EventLog.listener = {
+            logText.text = EventLog.lines.joinToString("\n")
+            logBox.post { logBox.fullScroll(View.FOCUS_DOWN) }
+        }
+        EventLog.listener?.invoke()
+        setContentView(outer)
         askAccess()
     }
 
@@ -78,7 +91,7 @@ class MainActivity : Activity() {
         Button(this).apply { this.text = text; isAllCaps = false; setOnClickListener { click() } }
     private fun action(text: String, click: () -> Unit) =
         actions.addView(button(text, click))
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun toast(s: String) = EventLog.add(s)
 
     private fun rows(names: List<String>, open: (Int) -> Unit, hold: ((Int) -> Unit)? = null) {
         list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names)
@@ -97,8 +110,8 @@ class MainActivity : Activity() {
     private fun work(msg: String, job: () -> Unit) {
         toast("$msg…")
         io.execute {
-            val error = try { job(); null } catch (e: Exception) { e.message ?: "Failed" }
-            runOnUiThread { toast(error ?: "$msg: done"); render() }
+            val error = try { job(); null } catch (e: Exception) { e.message ?: "unknown error" }
+            runOnUiThread { toast(if (error == null) "$msg: done" else "$msg failed: $error"); render() }
         }
     }
 
@@ -121,12 +134,12 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(f.name).setItems(items.toTypedArray()) { _, n ->
             when (items[n]) {
                 "Copy", "Move" -> { clip = f; moving = items[n] == "Move"; render() }
-                "Rename" -> ask("New name", f.name) {
+                "Rename" -> ask("Rename ${f.name}", f.name) {
                     val to = File(f.parentFile, it)
                     check(!to.exists() && f.renameTo(to)) { "Couldn't rename" }
                 }
                 "Delete" -> AlertDialog.Builder(this).setMessage("Permanently delete ${f.name}?")
-                    .setPositiveButton("Delete") { _, _ -> work("Deleting") { check(f.deleteRecursively()) } }
+                    .setPositiveButton("Delete") { _, _ -> work("Deleting ${f.name}") { check(f.deleteRecursively()) } }
                     .setNegativeButton("Cancel", null).show()
                 else -> upload(f)
             }
@@ -140,7 +153,7 @@ class MainActivity : Activity() {
         val to = File(target, unique(src.name) { File(target, it).exists() })
         val move = moving
         clip = null
-        work(if (move) "Moving" else "Copying") {
+        work((if (move) "Moving " else "Copying ") + src.name) {
             if (!move || !src.renameTo(to)) {
                 check(src.copyRecursively(to))
                 if (move) src.deleteRecursively()
@@ -151,6 +164,7 @@ class MainActivity : Activity() {
     private fun open(f: File) {
         val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
         try {
+            toast("Opening ${f.name}")
             startActivity(Intent(Intent.ACTION_VIEW)
                 .setDataAndType(FileProvider.getUriForFile(this, "app.shair.files", f), type)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -165,11 +179,11 @@ class MainActivity : Activity() {
         action("New folder") { ask("Folder name") { check(ftp.makeDirectory(join(remoteDir, it))) { "Couldn't create" }; refresh() } }
         remoteClip?.let { action("Paste") { remotePaste(it.first, it.second) } }
         action("Refresh") { work("Loading") { refresh() } }
-        action("Disconnect") { connected = false; remoteClip = null; io.execute { runCatching { ftp.disconnect() } }; render() }
+        action("Disconnect") { connected = false; remoteClip = null; toast("Disconnected"); io.execute { runCatching { ftp.disconnect() } }; render() }
         val files = remote
         rows(files.map { (if (it.isDirectory) "📁  " else "📄  ") + it.name }, { n ->
             val f = files[n]
-            if (f.isDirectory) work("Loading") { check(ftp.changeWorkingDirectory(f.name)); refresh() }
+            if (f.isDirectory) work("Opening remote ${f.name}") { check(ftp.changeWorkingDirectory(f.name)); refresh() }
             else download(f.name)
         }, { remoteMenu(files[it]) })
     }
@@ -183,13 +197,13 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(f.name).setItems(items.toTypedArray()) { _, n ->
             when (items[n]) {
                 "Copy", "Move" -> { remoteClip = path to f.isDirectory; remoteMoving = items[n] == "Move"; render() }
-                "Rename" -> ask("New name", f.name) { name ->
+                "Rename" -> ask("Rename remote ${f.name}", f.name) { name ->
                     check(ftp.listFiles().none { it.name == name }) { "Name already in use" }
                     check(ftp.rename(path, join(remoteDir, name))) { "Couldn't rename" }
                     refresh()
                 }
                 "Delete" -> AlertDialog.Builder(this).setMessage("Permanently delete ${f.name} from the remote device?")
-                    .setPositiveButton("Delete") { _, _ -> remoteWork("Deleting") { remoteDelete(path, f.isDirectory) } }
+                    .setPositiveButton("Delete") { _, _ -> remoteWork("Deleting remote ${f.name}") { remoteDelete(path, f.isDirectory) } }
                     .setNegativeButton("Cancel", null).show()
                 else -> download(f.name)
             }
@@ -231,7 +245,7 @@ class MainActivity : Activity() {
         if (folder && (target + "/").startsWith("$from/")) return toast("Can't paste a folder into itself")
         if (move && from.substringBeforeLast('/').ifEmpty { "/" } == target) { remoteClip = null; return render() }
         remoteClip = null
-        remoteWork(if (move) "Moving" else "Copying") {
+        remoteWork((if (move) "Moving remote " else "Copying remote ") + from.substringAfterLast('/')) {
             val taken = children(target).map { it.name }.toSet()
             val to = join(target, unique(from.substringAfterLast('/')) { it in taken })
             if (move) check(ftp.rename(from, to)) { "Couldn't move" } else remoteCopy(from, to, folder)
@@ -258,7 +272,7 @@ class MainActivity : Activity() {
             val u = user.text.toString()
             val pw = pass.text.toString()
             prefs.edit().putString("host", h).putString("port", "$p").putString("user", u).apply()
-            work("Connecting") {
+            work("Connecting to $h:$p") {
                 runCatching { ftp.disconnect() }
                 ftp.connectTimeout = 10000
                 ftp.defaultTimeout = 15000
@@ -308,6 +322,7 @@ class MainActivity : Activity() {
                 val rnd = java.security.SecureRandom()
                 startForegroundService(i.putExtra("pass", "%06d".format(rnd.nextInt(1000000))))
             } else stopService(i)
+            toast(if (pass == null) "Starting sharing" else "Stopping sharing")
             title.postDelayed({ render() }, 800)
         }
     }
@@ -318,7 +333,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(label).setView(input).setPositiveButton("OK") { _, _ ->
             val name = input.text.toString().trim()
             if (name.isEmpty() || '/' in name || name == "." || name == "..") toast("Invalid name")
-            else work("Saving") { job(name) }
+            else work("$label: $name") { job(name) }
         }.setNegativeButton("Cancel", null).show()
     }
 
