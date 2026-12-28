@@ -52,6 +52,7 @@ class MainActivity : Activity() {
         page.addView(ChainHeader(this), LinearLayout.LayoutParams(-1, (72 * resources.displayMetrics.density).toInt()))
         listOf(tabs, title, HorizontalScrollView(this).apply { addView(actions) }).forEach { page.addView(it) }
         page.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        page.background = chainPattern(resources.displayMetrics.density)
         setContentView(page)
         askAccess()
     }
@@ -338,34 +339,73 @@ class MainActivity : Activity() {
     override fun onDestroy() { io.execute { runCatching { ftp.disconnect() } }; io.shutdown(); super.onDestroy() }
 }
 
-/** Interlocking blue and gold S's with the app name in the middle. */
+/** One S with tightly curled ends, so neighbors read as chain links. */
+private fun drawLink(c: android.graphics.Canvas, x: Float, y: Float, size: Float, color: Int) {
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    paint.style = android.graphics.Paint.Style.STROKE
+    paint.strokeCap = android.graphics.Paint.Cap.ROUND
+    paint.strokeWidth = 13f
+    paint.color = color
+    val path = android.graphics.Path()
+    path.arcTo(-20f, -40f, 20f, 0f, 40f, -310f, true)
+    path.arcTo(-20f, 0f, 20f, 40f, 270f, 310f, false)
+    c.save()
+    c.translate(x, y)
+    c.scale(size / 100, size / 100)
+    c.rotate(65f)
+    c.drawPath(path, paint)
+    c.restore()
+}
+
+/** Subtle repeating chain in lighter and darker shades of the background. */
+private fun chainPattern(density: Float): android.graphics.drawable.Drawable {
+    val size = 56 * density
+    val step = size * 0.7f
+    val tile = android.graphics.Bitmap.createBitmap((step * 2).toInt(), size.toInt(),
+        android.graphics.Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(tile)
+    c.drawColor(0xFF0B1B3A.toInt())
+    for (n in -1..2) drawLink(c, step * (n + 0.5f), size / 2, size,
+        if (n % 2 == 0) 0xFF112549.toInt() else 0xFF08142D.toInt())
+    return android.graphics.drawable.BitmapDrawable(android.content.res.Resources.getSystem(), tile).apply {
+        setTargetDensity(android.content.res.Resources.getSystem().displayMetrics)
+        tile.density = android.content.res.Resources.getSystem().displayMetrics.densityDpi
+        setTileModeXY(android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+    }
+}
+
+/** Interlocking blue and gold chain with the app name in a boxed middle. */
 class ChainHeader(context: android.content.Context) : View(context) {
+    private val gold = 0xFFF2B824.toInt()
+    private val blue = 0xFF3D8BFF.toInt()
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
 
     override fun onDraw(c: android.graphics.Canvas) {
         val h = height.toFloat()
         val mid = width / 2f
         c.drawColor(0xFF071128.toInt())
-        paint.textAlign = android.graphics.Paint.Align.CENTER
-        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        paint.textSize = h * 0.8f
         var x = 0f
         var n = 0
         while (x < width + h) {
-            paint.color = if (n++ % 2 == 0) 0xFFF2B824.toInt() else 0xFF3D8BFF.toInt()
-            c.save()
-            c.rotate(60f, x, h / 2)  // tilted so neighbors hook into each other
-            c.drawText("S", x, h / 2 + h * 0.29f, paint)
-            c.restore()
-            x += h * 0.55f
+            drawLink(c, x, h / 2, h, if (n++ % 2 == 0) gold else blue)
+            x += h * 0.7f
         }
-        val half = h * 1.1f
-        paint.color = 0xFF0B1B3A.toInt()
-        c.drawRect(mid - half, 0f, mid + half, h, paint)
-        paint.color = 0xFFF2B824.toInt()
-        c.drawRect(mid - half, 0f, mid - half + 4, h, paint)
-        c.drawRect(mid + half - 4, 0f, mid + half, h, paint)
+        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
         paint.textSize = h * 0.5f
-        c.drawText("Shair", mid, h / 2 + h * 0.17f, paint)
+        val half = paint.measureText("Shair") / 2 + h * 0.14f  // box hugs the name
+        val line = h * 0.05f
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = 0xFF0B1B3A.toInt()
+        c.drawRect(mid - half, line, mid + half, h - line, paint)
+        paint.style = android.graphics.Paint.Style.STROKE
+        paint.strokeWidth = line
+        paint.color = gold
+        c.drawRect(mid - half, line, mid + half, h - line, paint)
+        paint.style = android.graphics.Paint.Style.FILL
+        val left = mid - paint.measureText("Shair") / 2
+        val y = h / 2 + h * 0.17f
+        c.drawText("Sh", left, y, paint)
+        paint.color = blue
+        c.drawText("air", left + paint.measureText("Sh"), y, paint)
     }
 }
