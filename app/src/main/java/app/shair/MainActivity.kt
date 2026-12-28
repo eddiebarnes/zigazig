@@ -339,34 +339,47 @@ class MainActivity : Activity() {
     override fun onDestroy() { io.execute { runCatching { ftp.disconnect() } }; io.shutdown(); super.onDestroy() }
 }
 
-/** One S with tightly curled ends, so neighbors read as chain links. */
-private fun drawLink(c: android.graphics.Canvas, x: Float, y: Float, size: Float, color: Int) {
+/** A row of woven S links: each is on top at one crossing and underneath at the other. */
+private fun drawChain(c: android.graphics.Canvas, links: IntRange, step: Float, size: Float,
+                      first: Int, second: Int, outline: Int) {
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    paint.style = android.graphics.Paint.Style.STROKE
-    paint.strokeCap = android.graphics.Paint.Cap.ROUND
-    paint.strokeWidth = 13f
-    paint.color = color
-    val path = android.graphics.Path()
-    path.arcTo(-20f, -40f, 20f, 0f, 40f, -310f, true)
-    path.arcTo(-20f, 0f, 20f, 40f, 270f, 310f, false)
-    c.save()
-    c.translate(x, y)
-    c.scale(size / 100, size / 100)
-    c.rotate(65f)
-    c.drawPath(path, paint)
-    c.restore()
+    paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
+    paint.textSize = size * 0.8f
+    paint.strokeWidth = size * 0.07f
+    val glyph = android.graphics.Path()
+    paint.getTextPath("S", 0, 1, 0f, 0f, glyph)
+    val bounds = android.graphics.RectF()
+    glyph.computeBounds(bounds, true)
+    glyph.offset(-bounds.centerX(), -bounds.centerY())
+
+    fun link(n: Int, topOnly: Boolean) {
+        val x = n * step
+        c.save()
+        if (topOnly) c.clipRect(x - size, 0f, x + size, size / 2)
+        c.translate(x, size / 2)
+        c.rotate(30f)
+        paint.style = android.graphics.Paint.Style.STROKE
+        paint.color = outline
+        c.drawPath(glyph, paint)
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = if (n and 1 == 0) first else second
+        c.drawPath(glyph, paint)
+        c.restore()
+    }
+    for (n in links) link(n, false)
+    for (n in links.reversed()) link(n, true)  // redraw top halves in reverse to weave
 }
 
 /** Subtle repeating chain in lighter and darker shades of the background. */
 private fun chainPattern(density: Float): android.graphics.drawable.Drawable {
     val size = 56 * density
-    val step = size * 0.7f
-    val tile = android.graphics.Bitmap.createBitmap((step * 2).toInt(), size.toInt(),
+    val step = (size * 0.45f).toInt()
+    val tile = android.graphics.Bitmap.createBitmap(step * 2, size.toInt(),
         android.graphics.Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(tile)
     c.drawColor(0xFF0B1B3A.toInt())
-    for (n in -1..2) drawLink(c, step * (n + 0.5f), size / 2, size,
-        if (n % 2 == 0) 0xFF112549.toInt() else 0xFF08142D.toInt())
+    drawChain(c, -3..5, step.toFloat(), tile.height.toFloat(),
+        0xFF112549.toInt(), 0xFF08142D.toInt(), 0xFF0B1B3A.toInt())
     return android.graphics.drawable.BitmapDrawable(android.content.res.Resources.getSystem(), tile).apply {
         setTargetDensity(android.content.res.Resources.getSystem().displayMetrics)
         tile.density = android.content.res.Resources.getSystem().displayMetrics.densityDpi
@@ -384,12 +397,7 @@ class ChainHeader(context: android.content.Context) : View(context) {
         val h = height.toFloat()
         val mid = width / 2f
         c.drawColor(0xFF071128.toInt())
-        var x = 0f
-        var n = 0
-        while (x < width + h) {
-            drawLink(c, x, h / 2, h, if (n++ % 2 == 0) gold else blue)
-            x += h * 0.7f
-        }
+        drawChain(c, 0..(width / (h * 0.45f)).toInt() + 2, h * 0.45f, h, gold, blue, 0xFF071128.toInt())
         paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
         paint.textSize = h * 0.5f
         val half = paint.measureText("Shair") / 2 + h * 0.14f  // box hugs the name
