@@ -1,0 +1,23 @@
+<resources>
+  <color name="navy">#0B1B3A</color>
+  <color name="panel">#14294F</color>
+  <color name="gold">#F2B824</color>
+  <style name="Shair" parent="android:Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/navy</item>
+    <item name="android:statusBarColor">@color/navy</item>
+    <item name="android:navigationBarColor">@color/navy</item>
+    <item name="android:colorAccent">@color/gold</item>
+    <item name="android:buttonStyle">@style/Box</item>
+    <item name="android:listDivider">@color/gold</item>
+    <item name="android:alertDialogTheme">@style/Dialog</item>
+  </style>
+  <style name="Box" parent="android:Widget.Material.Button">
+    <item name="android:background">@drawable/box</item>
+    <item name="android:textColor">@color/button_text</item>
+    <item name="android:stateListAnimator">@null</item>
+  </style>
+  <style name="Dialog" parent="android:Theme.Material.Dialog.Alert">
+    <item name="android:colorBackground">@color/panel</item>
+    <item name="android:colorAccent">@color/gold</item>
+  </style>
+</resources>
